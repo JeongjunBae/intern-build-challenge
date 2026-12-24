@@ -56,7 +56,11 @@ if [[ "$(git -C "$git_dir" rev-parse FETCH_HEAD)" != "$revision" ]]; then
   exit 0
 fi
 mkdir -p "$release_dir"
-git -C "$git_dir" archive "$revision:project" | tar -xf - -C "$release_dir"
+# The image runs as a non-root user and needs to read the checked-in source files.
+(
+  umask 022
+  git -C "$git_dir" -c tar.umask=0022 archive "$revision:project" | tar -xf - -C "$release_dir"
+)
 
 compose_release() {
   local release_revision="$1" build_mode="$2"
@@ -79,6 +83,7 @@ check_health() {
 printf 'Deploying %s after %s\n' "$revision" "$passing_run"
 if ! compose_release "$revision" --build || ! check_health; then
   printf 'Release failed its deployment checks. Restoring %s.\n' "$previous" >&2
+  sudo docker logs --tail 35 property-ledger-app-1 >&2 || true
   compose_release "$previous" --no-build
   check_health
   exit 1

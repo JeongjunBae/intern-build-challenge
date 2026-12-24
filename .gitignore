@@ -17,3 +17,4 @@ project/frontend/dist/
 terraform.tfvars
 *.auto.tfvars
 crash.log
+presentation

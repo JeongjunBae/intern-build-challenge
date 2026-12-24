@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.main import create_app
-from app.models import Database, Observation, Property
+from app.models import Database, ImportBatch, Observation, Property
 from app.service import import_csv
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -319,3 +319,40 @@ def test_rollback_protects_baseline_and_rechecks_preview(tmp_path):
         preview = client.get(path).json()
         assert client.post(path, json={"version": preview["version"]}).status_code == 200
         assert client.post(path, json={"version": preview["version"]}).status_code == 409
+
+
+def test_rollback_ignores_later_baseline_batch_and_skips_empty_reseed(tmp_path):
+    url = f"sqlite:///{tmp_path / 'rollback-baseline-after.sqlite3'}"
+    with TestClient(create_app(Database(url))) as client:
+        uploaded = upload(client, b"address,city,state,source,list_price\n1525 Hickory Ln,Fort Worth,TX,Partner Feed,160000\n").json()
+        # Re-seeding the baseline CSV with different line endings should not add a duplicate baseline batch.
+        baseline_bytes = (ROOT / "data" / "properties.csv").read_bytes().replace(b"\n", b"\r\n")
+        database = Database(url)
+        with database.Session() as session:
+            reseed = import_csv(session, "properties.csv", baseline_bytes, baseline=True)
+            assert reseed["repeat_upload"] is True
+            # Simulate an existing DB that already has a second protected baseline batch after the user import.
+            session.add(ImportBatch(
+                filename="properties.csv",
+                fingerprint="legacy-reseed-fingerprint",
+                report={"baseline": True, "records_received": 30, "new_observations": 0, "already_seen": 30,
+                        "quarantined": 0, "new_properties": 0, "updated_properties": 0, "merged_observations": 0,
+                        "fields_inferred": 0, "properties_needing_review": 0, "before": {}, "after": {}},
+            ))
+            session.commit()
+        database.engine.dispose()
+
+        imports = client.get("/api/dashboard").json()["imports"]
+        by_id = {item["id"]: item for item in imports}
+        extra_baseline = imports[0]
+        assert extra_baseline["baseline"] is True
+        assert extra_baseline["can_rollback"] is False
+        assert by_id[uploaded["id"]]["can_rollback"] is True
+
+        assert client.get(f"/api/imports/{extra_baseline['id']}/rollback").status_code == 409
+        preview = client.get(f"/api/imports/{uploaded['id']}/rollback")
+        assert preview.status_code == 200
+        assert preview.json()["observations_removed"] == 1
+        executed = client.post(f"/api/imports/{uploaded['id']}/rollback", json={"version": preview.json()["version"]})
+        assert executed.status_code == 200
+        assert executed.json()["observations_removed"] == 1

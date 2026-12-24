@@ -21,7 +21,7 @@ listed_date: can be easily standardized
 
 ---
 
-# Though process
+# Thought process
 
 County records, partner feeds, agent spreadsheets, a legacy system, and manual entry.
 

@@ -212,6 +212,16 @@ def import_csv(session, filename, data, *, baseline=False):
     existing = session.scalar(select(ImportBatch).where(ImportBatch.fingerprint == fingerprint))
     if existing:
         return {**batch_summary(existing), "repeat_upload": True}
+    if baseline:
+        existing_baseline = next(
+            (item for item in session.scalars(select(ImportBatch).order_by(ImportBatch.id.desc())) if item.report.get("baseline")),
+            None,
+        )
+        if existing_baseline is not None:
+            row_hashes = {digest(json.dumps(raw, sort_keys=True, ensure_ascii=False).encode()) for raw in rows}
+            seen_hashes = set(session.scalars(select(Observation.fingerprint).where(Observation.fingerprint.in_(row_hashes))))
+            if row_hashes.issubset(seen_hashes):
+                return {**batch_summary(existing_baseline), "repeat_upload": True}
 
     batch = ImportBatch(filename=Path(filename or "properties.csv").name[:255], fingerprint=fingerprint, report={"baseline": baseline})
     session.add(batch)
@@ -281,7 +291,12 @@ def import_csv(session, filename, data, *, baseline=False):
 
 
 def latest_active_batch_id(session):
-    return session.scalar(select(ImportBatch.id).where(ImportBatch.id.not_in(select(ImportRollback.batch_id))).order_by(ImportBatch.id.desc()).limit(1))
+    batches = session.scalars(
+        select(ImportBatch)
+        .where(ImportBatch.id.not_in(select(ImportRollback.batch_id)))
+        .order_by(ImportBatch.id.desc())
+    )
+    return next((batch.id for batch in batches if not batch.report.get("baseline")), None)
 
 
 def rollback_plan(session, batch):
@@ -541,7 +556,7 @@ def dashboard(session):
     properties = list(session.scalars(select(Property).where(Property.observation_count > 0).order_by(Property.id)))
     batches = list(session.scalars(select(ImportBatch).order_by(ImportBatch.id.desc())))
     rollbacks = {rollback.batch_id: rollback for rollback in session.scalars(select(ImportRollback))}
-    latest_active = next((batch.id for batch in batches if batch.id not in rollbacks), None)
+    latest_active = next((batch.id for batch in batches if batch.id not in rollbacks and not batch.report.get("baseline")), None)
     observations = list(session.scalars(active_observations()))
     states = Counter(property.review_status for property in properties)
     awaiting_match = {property_id for match, _, _ in pending_matches(session) for property_id in (match.left_id, match.right_id)}
@@ -557,7 +572,7 @@ def dashboard(session):
         "needs_review": states["needs_review"], "ready": sum(property.review_status in ("ready", "approved") and property.id not in awaiting_match for property in properties), "rejected": states["rejected"],
         "merged": sum(max(0, property.observation_count - 1) for property in properties),
         "imports": [{**batch_summary(batch),
-                     "can_rollback": batch.id == latest_active and not batch.report.get("baseline"),
+                     "can_rollback": batch.id == latest_active,
                      "rolled_back_at": rollbacks[batch.id].created_at.isoformat() if batch.id in rollbacks else None}
                     for batch in batches],
         "source_stats": [{"source": source, **stats, "weights": SOURCE_WEIGHTS.get(source, {"physical": 1, "listing": 1, "estimate": 1})} for source, stats in sorted(source_stats.items())],

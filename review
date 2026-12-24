@@ -1,0 +1,38 @@
+Wed Dec 23 2026 20:46:45
+
+No — it isn't ready to submit yet, though the application itself is in very strong shape. The core engineering, data reconciliation design, and test suite already meet (and in several places exceed) the Track 3 brief, but five mandatory submission "floor" items are still incomplete, and there are a few repo/doc rough edges to clean up first.
+
+Mandatory blockers before submitting
+
+⚬ No deployed live URL: project/README.md and infra/README.md both note that AWS provisioning and public URL verification are still pending. The challenge rules explicitly disqualify local-only submissions.
+⚬ No Git commits or shared repo URL: project/ has an initialized Git repo on master with zero commits and no remote configured (and the parent intern-build-challenge repo currently has deleted data/ files and an untracked project/ directory). You'll need to commit project/ cleanly and push it to a public or shared repository.
+⚬ Draft logs still have placeholders and third-person framing: Both AI_LOG.md and DECISION_LOG.md are titled (draft for review) and contain unfinished prompts like "The applicant should complete this section in their own words" and "Challenge start/end time, actual hours and deployment outcome will be completed with the applicant". Rewrite those in your own voice with your actual timestamps and hours.
+⚬ No AI interaction history attached: You still need to export or link your full conversation history from Codex (and any other AI tools you used).
+⚬ No 3–5 minute video walkthrough: Still marked pending in project/README.md.
+
+Appraisal of what you've built
+
+Rubric area Assessment Highlights
+Concept grasp (25) Strong Catching reused property IDs and keying on normalized (address, city, state) while preserving unit numbers is a great call. Per-field source weights, weighted mode/median (preventing $12 / $9.99M outliers from skewing averages), one-vote-per-source capping, quarantine for bad identities, and full audit history in rules.py and service.py directly answer the brief's open questions.
+Product judgment (15) Strong The core flow (import → before/after report → review queue → side-by-side source comparison in source-records.tsx → approve/edit/reject → CSV export) is clear and focused. Source quality stats and CSV formula-injection escaping (safe_csv_cell) are thoughtful touches.
+Code quality & tests (15) Strong Clean FastAPI + SQLAlchemy + React/TypeScript separation, optimistic concurrency (version check on reviews), DB write locking (pg_advisory_xact_lock / BEGIN IMMEDIATE), and responsive CSS breakpoints. All 15 backend tests pass (pytest ran in 1.00s).
+Independence & shipping (20) Pending deploy Multi-stage Dockerfile, compose.yaml, Terraform Lightsail config (infra/main.tf), and deploy.sh look solid, but you won't earn these points until the live URL is up and verified across a redeploy.
+AI creativity & verification (25) Incomplete docs You have a concrete "where AI was wrong" story (the 124 vs. 120 address-suffix dedupe expectation), which is exactly what reviewers want—just needs to be finalized in first person alongside your full chat history.
+
+Small bugs and hygiene issues to fix before pushing
+
+⚬ Remove stray scratch files from project/: dashboard and thought process are untracked notes sitting in the repo root. Delete or move them out before your first commit (keep .env untracked as .gitignore already excludes it).
+⚬ Fix stale counts, labels, and a broken link in docs:
+⚬ project/README.md links to templates/SUBMISSION.md, which doesn't exist inside project/ (it lives in the parent folder).
+⚬ project/README.md tells users to click Load sample data, whereas the UI button in main.tsx is labeled Import messy sample.
+⚬ AI_LOG.md says "Ran 8 deterministic logic and API tests", while your suite currently has 15 passing tests.
+⚬ Document the preloaded baseline catalog: main.py automatically imports data/properties.csv on startup as a baseline. Mention this in project/README.md so an evaluator isn't surprised to see 30 properties already loaded before they upload messy-properties.csv.
+⚬ Clarify the browser-only Rules tab: rules-draft.tsx is a clean visual editor, and it honestly displays a "Draft editor" banner noting changes only save to localStorage and don't affect live imports. Mention this explicitly in DECISION_LOG.md under cuts/next steps so it reads as an intentional prototype rather than a half-wired feature.
+
+Recommended next steps
+
+1. Clean up the two scratch files and fix the doc/link mismatches in project/.
+2. Provision Lightsail via Terraform, run ./scripts/deploy.sh, and verify that an edit + approval survives a refresh and a second ./scripts/deploy.sh run.
+3. Finalize AI_LOG.md and DECISION_LOG.md in first person, add your live URL and AI transcript export, commit and push project/, and record the 3–5 minute walkthrough on the live URL.
+
+If you'd like, I can clean up the doc mismatches and scratch files in project/ right now.

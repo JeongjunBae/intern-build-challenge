@@ -1,0 +1,15 @@
+export type Value = string | number | null;
+export type ReviewStatus = 'ready' | 'needs_review' | 'approved' | 'rejected';
+export type Tag = { field: string; code: string; message: string; before: unknown; after: unknown; severity: 'info' | 'review' };
+export type SourceRef = { record_id: string | null; source: string; raw_value: Value };
+export type MatchRecord = { observation_id: number; batch_id: number; record_id: string | null; source: string; address: string | null; city: string | null; state: string | null };
+export type Candidate = SourceRef & { observation_id: number; batch_id: number; value: Value; provided?: boolean; issues: string[]; base_weight: number; weight: number };
+export type Override = { value: Value; note: string; at: string; source_observation_id?: number; source_record_id?: string; source?: string; source_batch_id?: number };
+export type Evidence = { value: Value; method: string; support: number | null; total_weight: number; candidates: Candidate[]; override?: Override };
+export type Property = { id: number; values: Record<string, Value>; provenance: Record<string, SourceRef[]>; record_refs: MatchRecord[]; review_status: ReviewStatus; review_note: string | null; sources: string[]; observation_count: number; tags: Tag[]; review_tag_count: number; version: number; updated_at: string };
+export type Observation = { id: number; batch_id: number; source: string; raw: Record<string, Value>; values: Record<string, Value>; issues: Tag[] };
+export type Audit = { id: number; batch_id: number | null; actor: string; action: string; field: string | null; before: unknown; after: unknown; reason: string; created_at: string };
+export type PropertyDetail = Property & { evidence: Record<string, Evidence>; observations: Observation[]; audit: Audit[]; overrides: Record<string, Override> };
+export type ImportReport = { id: number; filename: string; created_at: string; baseline?: boolean; records_received: number; new_observations: number; already_seen: number; quarantined: number; new_properties: number; updated_properties: number; merged_observations: number; fields_inferred: number; properties_needing_review: number; before: Record<string, number>; after: Record<string, number>; repeat_upload?: boolean };
+export type SourceStats = { source: string; observations: number; flagged_rows: number; missing_fields: number; invalid_fields: number; weights: Record<string, number> };
+export type Dashboard = { properties: number; observations: number; quarantined: number; needs_review: number; ready: number; rejected: number; merged: number; imports: ImportReport[]; source_stats: SourceStats[] };

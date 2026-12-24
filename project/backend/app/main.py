@@ -4,18 +4,20 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from .models import Database, ImportBatch, Observation, Property
+from .matches import MatchConflict, list_matches, review_match, scan_matches
+from .models import Database, ImportBatch, ImportRollback, Observation, Property
 from .rules import FIELDS, SOURCE_WEIGHTS
 from .service import (
-    MAX_CSV_BYTES, ImportError, ReviewError, StaleReviewError, apply_review_tag_policy, dashboard, export_csv,
-    import_csv, list_properties, observation_summary, property_detail, review_property,
+    MAX_CSV_BYTES, ImportError, ReviewError, RollbackConflict, StaleReviewError, apply_review_tag_policy,
+    dashboard, export_csv, import_csv, list_properties, observation_summary, preview_rollback, property_detail,
+    review_property, rollback_import,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +28,18 @@ class ReviewRequest(BaseModel):
     version: int = Field(ge=0)
     edits: dict[str, str | int | float | None] = Field(default_factory=dict)
     source_selections: dict[str, int] = Field(default_factory=dict)
+    note: str = Field(default="", max_length=1000)
+
+
+class RollbackRequest(BaseModel):
+    version: str = Field(min_length=64, max_length=64)
+
+
+class MatchReviewRequest(BaseModel):
+    action: Literal["merge", "dismiss"]
+    left_version: int = Field(ge=0)
+    right_version: int = Field(ge=0)
+    keep_id: int | None = None
     note: str = Field(default="", max_length=1000)
 
 
@@ -62,10 +76,29 @@ def create_app(database=None):
     def get_properties(session: Session = Depends(get_session)):
         return list_properties(session)
 
+    @app.get("/api/matches")
+    def get_matches(session: Session = Depends(get_session)):
+        return list_matches(session)
+
+    @app.post("/api/matches/scan")
+    def post_match_scan(session: Session = Depends(get_session)):
+        return scan_matches(session)
+
+    @app.post("/api/matches/{match_id}/review")
+    def post_match_review(match_id: int, request: MatchReviewRequest, session: Session = Depends(get_session)):
+        try:
+            result = review_match(session, match_id, action=request.action, left_version=request.left_version,
+                                  right_version=request.right_version, keep_id=request.keep_id, note=request.note.strip())
+        except MatchConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if result is None:
+            raise HTTPException(404, "Suggestion not found.")
+        return result
+
     @app.get("/api/properties/{property_id}")
     def get_property(property_id: int, session: Session = Depends(get_session)):
         property = session.get(Property, property_id)
-        if property is None:
+        if property is None or property.observation_count == 0:
             raise HTTPException(404, "Property not found.")
         return property_detail(session, property)
 
@@ -97,6 +130,34 @@ def create_app(database=None):
     def upload_sample(session: Session = Depends(get_session)):
         path = ROOT / "data" / "messy-properties.csv"
         return run_import(session, path.name, path.read_bytes())
+
+    @app.get("/api/imports/{batch_id}/rollback")
+    def get_rollback(batch_id: int, session: Session = Depends(get_session)):
+        try:
+            result = preview_rollback(session, batch_id)
+        except RollbackConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if result is None:
+            raise HTTPException(404, "Import not found.")
+        return result
+
+    @app.post("/api/imports/{batch_id}/rollback")
+    def post_rollback(batch_id: int, request: RollbackRequest, session: Session = Depends(get_session)):
+        try:
+            result = rollback_import(session, batch_id, request.version)
+        except RollbackConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if result is None:
+            raise HTTPException(404, "Import not found.")
+        return result
+
+    @app.get("/api/imports/{batch_id}/archived-records")
+    def archived_records(batch_id: int, offset: int = Query(default=0, ge=0), session: Session = Depends(get_session)):
+        rollback = session.get(ImportRollback, batch_id)
+        if rollback is None:
+            raise HTTPException(404, "Rolled-back import not found.")
+        observations = session.scalars(select(Observation).where(Observation.batch_id == batch_id).order_by(Observation.id).offset(offset).limit(50))
+        return {"total": rollback.impact["observations_removed"], "rows": [observation_summary(row) for row in observations]}
 
     @app.get("/api/imports/{batch_id}/quarantine")
     def quarantine(batch_id: int, session: Session = Depends(get_session)):

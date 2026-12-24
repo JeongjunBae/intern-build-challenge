@@ -14,9 +14,9 @@ That is the whole brief. What the product looks like is your decision.
 
 ## Starting data
 
-[`data/messy-properties.csv`](../data/messy-properties.csv) contains about 200 synthetic records with the problems described above: duplicates, inconsistent city names, bad or missing ZIP codes, missing beds and baths, price and square-footage outliers, mixed date formats, and inconsistent casing.
+[`data/messy-properties.csv`](../project/data/messy-properties.csv) contains about 200 synthetic records with the problems described above: duplicates, inconsistent city names, bad or missing ZIP codes, missing beds and baths, price and square-footage outliers, mixed date formats, and inconsistent casing.
 
-[`data/properties.csv`](../data/properties.csv) is a clean 30-record set if you want a reference for what "good" looks like.
+[`data/properties.csv`](../project/data/properties.csv) is a clean 30-record set if you want a reference for what "good" looks like.
 
 Do not hand-clean the messy file and submit the result. Build the system that cleans it. We may run your system on data you have not seen.
 

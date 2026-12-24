@@ -21,6 +21,8 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql+psycopg://ledger:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@database:5432/ledger
+      JEV_API_KEY: ${JEV_API_KEY:-}
+      JEV_MODEL: ${JEV_MODEL:-jev-latest}
     ports:
       - "${APP_PORT:-8000}:8000"
     healthcheck:

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 
-from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, Text, create_engine, text
+from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
@@ -24,6 +24,15 @@ class ImportBatch(Base):
     fingerprint: Mapped[str] = mapped_column(String(64), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     report: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class ImportRollback(Base):
+    __tablename__ = "import_rollbacks"
+
+    batch_id: Mapped[int] = mapped_column(ForeignKey("import_batches.id"), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    impact: Mapped[dict] = mapped_column(JSON)
 
 
 class Property(Base):
@@ -55,6 +64,28 @@ class Observation(Base):
     raw: Mapped[dict] = mapped_column(JSON)
     values: Mapped[dict] = mapped_column(JSON)
     issues: Mapped[list] = mapped_column(JSON)
+
+
+class PropertyMatch(Base):
+    __tablename__ = "property_matches"
+    __table_args__ = (UniqueConstraint("left_id", "right_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    left_id: Mapped[int] = mapped_column(ForeignKey("properties.id"), index=True)
+    right_id: Mapped[int] = mapped_column(ForeignKey("properties.id"), index=True)
+    left_version: Mapped[int] = mapped_column(Integer)
+    right_version: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
+    address_similarity: Mapped[float]
+    probability: Mapped[float | None]
+    model: Mapped[str | None] = mapped_column(String(120))
+    requested_model: Mapped[str | None] = mapped_column(String(120))
+    kept_property_id: Mapped[int | None] = mapped_column(ForeignKey("properties.id"), index=True)
+    support_batches: Mapped[list[int]] = mapped_column(JSON, default=list)
+
+    @property
+    def absorbed_id(self):
+        return self.right_id if self.left_id == self.kept_property_id else self.left_id
 
 
 class AuditEvent(Base):

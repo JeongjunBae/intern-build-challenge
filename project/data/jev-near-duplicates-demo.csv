@@ -1,0 +1,6 @@
+record_id,id,address,city,state,zip,property_type,beds,baths,sqft,year_built,lot_sqft,list_price,arv_estimate,repair_estimate,rent_estimate_monthly,days_listed,status,source,listed_date
+J0001,P901,9678 Magnola Ct,Atlanta,GA,30361,Single Family,4,2,2470,2013,7593,146000,213000,27000,1850,19,New,agent spreadsheet,2026-12-01
+J0002,P902,2881 Sycmaore St,Atlanta,GA,,Townhouse,3,2.5,2169,2014,9491,269500,366000,39000,3650,14,Active,manual entry,2026-12-02
+J0003,P903,2685 Juniper Cir,Fort Worth,TX,76148,Townhouse,2,2.5,1723,1988,12666,159000,207000,29000,1620,4,New,Partner Feed,2026-12-03
+J0004,P904,5244 N Sycamore St,Kansas City,MO,64148,Townhouse,2,2.5,3055,1980,9067,218000,326000,39000,2490,88,Pending,Partner Feed,2026-12-04
+J0005,P905,3954 Magnolia Ct,Memphis,TN,38182,Duplex,5,3,1480,2019,4200,315000,395000,18000,3100,6,New,county_records,2026-12-05

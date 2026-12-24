@@ -5,7 +5,7 @@ output "public_ip" {
 
 output "app_url" {
   description = "Public URL after running the application deployment script."
-  value       = "http://${aws_lightsail_static_ip_attachment.app.ip_address}"
+  value       = "https://${coalesce(var.app_domain, aws_lightsail_static_ip_attachment.app.ip_address)}"
 }
 
 output "ssh_user" {

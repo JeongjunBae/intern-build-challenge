@@ -6,6 +6,7 @@ All data in this folder is synthetic. Addresses, prices, and estimates are inven
 
 - `properties.json` and `properties.csv`: 30 clean listings. Same data, two formats.
 - `messy-properties.csv`: 187 records for Track 3, with duplicates, inconsistent city names, bad or missing ZIP codes, missing beds and baths, price and square-footage outliers, mixed date formats, and inconsistent casing.
+- `jev-near-duplicates-demo.csv`: 5 synthetic walkthrough records illustrating near-duplicate cases deterministic address normalization cannot resolve (street spelling typo, transposed letters, conflicting street suffix, directional prefix, plus a near-identical street false positive that should be kept separate).
 
 ## Fields
 

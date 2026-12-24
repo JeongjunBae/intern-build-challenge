@@ -1,9 +1,14 @@
 .git
 .venv
+**/.DS_Store
 **/__pycache__
 **/.pytest_cache
+**/*.pyc
 frontend/node_modules
 frontend/dist
+backend/tests
+infra
+scripts
 .env
 .env.*
 **/*.sqlite3

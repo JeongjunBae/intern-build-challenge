@@ -1,5 +1,7 @@
 # Build Challenge: Software Development Interns
 
+See [Property Ledger](project/README.md) for the Track 3 application and deployment instructions.
+
 We are hiring software development interns.
 
 This is not a coding test. There is no single right answer. We want to see three things:
@@ -27,7 +29,7 @@ Pick the one that interests you most. Tell us which one you picked in your submi
 - **Time:** 24 hours from when you start. Pick your own start day within 7 days of receiving this challenge. Expected effort is 4 to 6 focused hours. More hours do not earn more points. Better judgment does.
 - **AI:** Encouraged. Any model, any harness, any number of tools. You must share your AI interaction history. See submission requirements below.
 - **Stack and hosting:** Your choice. Any language, framework, database, and host. A deployed, working URL is required. "Run it locally" does not count.
-- **Data:** Use the seed data in [`data/`](data/), generate your own, or both. All data here is synthetic. Do not use real personal data.
+- **Data:** Use the seed data in [`project/data/`](project/data/), generate your own, or both. All data here is synthetic. Do not use real personal data.
 - **Originality:** Build it during your 24 hours. Libraries, templates, and AI-generated code are fine. Submitting a pre-built project is not.
 - **Ownership:** This is an evaluation exercise, not production work. You keep your code. You may put it in your portfolio.
 

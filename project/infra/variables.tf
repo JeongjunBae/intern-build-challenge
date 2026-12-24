@@ -22,6 +22,20 @@ variable "bundle_id" {
   default     = "small_3_0"
 }
 
+variable "app_domain" {
+  description = "Optional public DNS name pointing to the Lightsail static IPv4 address."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.app_domain == null ? true : (
+      length(var.app_domain) <= 253 &&
+      can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$", var.app_domain))
+    )
+    error_message = "Use a lowercase DNS name such as ledger.example.com, without a scheme, port or trailing dot."
+  }
+}
+
 variable "ssh_public_key" {
   description = "OpenSSH RSA public key for the deployer; the private key stays on their computer."
   type        = string

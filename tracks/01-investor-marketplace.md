@@ -16,7 +16,7 @@ That is the whole brief. What the product looks like is your decision.
 
 ## Starting data
 
-[`data/properties.json`](../data/properties.json) and [`data/properties.csv`](../data/properties.csv) contain 30 synthetic listings. Fields include price, estimated value after repair (ARV), repair estimate, rent estimate, beds, baths, square footage, city, and days listed.
+[`data/properties.json`](../project/data/properties.json) and [`data/properties.csv`](../project/data/properties.csv) contain 30 synthetic listings. Fields include price, estimated value after repair (ARV), repair estimate, rent estimate, beds, baths, square footage, city, and days listed.
 
 Use it, extend it, or generate your own. If you change the data, say why in your decision log.
 

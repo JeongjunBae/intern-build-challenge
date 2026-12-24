@@ -16,7 +16,7 @@ That is the whole brief. What the product looks like is your decision.
 
 ## Starting data
 
-[`data/properties.json`](../data/properties.json) has 30 synthetic properties you can turn into deals. Invent the sellers, stages, dates, and notes. Make the data realistic enough that the product has something true to show. A pipeline where every deal is healthy proves nothing. Include stale deals, overdue follow-ups, and a few that fell apart.
+[`data/properties.json`](../project/data/properties.json) has 30 synthetic properties you can turn into deals. Invent the sellers, stages, dates, and notes. Make the data realistic enough that the product has something true to show. A pipeline where every deal is healthy proves nothing. Include stale deals, overdue follow-ups, and a few that fell apart.
 
 ## Concepts you will need to grasp
 

@@ -1,5 +1,9 @@
 Wed Dec 23 2026 20:46:45
+Q:
+I’m working on Task3.
+Review and appraise the project. Is it ready to submit?
 
+A:
 No — it isn't ready to submit yet, though the application itself is in very strong shape. The core engineering, data reconciliation design, and test suite already meet (and in several places exceed) the Track 3 brief, but five mandatory submission "floor" items are still incomplete, and there are a few repo/doc rough edges to clean up first.
 
 Mandatory blockers before submitting
@@ -36,3 +40,110 @@ Recommended next steps
 3. Finalize AI_LOG.md and DECISION_LOG.md in first person, add your live URL and AI transcript export, commit and push project/, and record the 3–5 minute walkthrough on the live URL.
 
 If you'd like, I can clean up the doc mismatches and scratch files in project/ right now.
+
+Wed Dec 23 2026 21:21:45
+Q:
+I have a free domain that I bought: wiycs.org
+Do you think I should host here
+Should I deploy on AWS because it’s their preferred skills or vercel?
+For CI/CD, github action or AWS.
+And what else
+
+A:
+
+1. Hosting on wiycs.org
+
+Yes — use a subdomain like ledger.wiycs.org or property.wiycs.org.
+
+⚬ It looks much cleaner than a raw http://<ip> link and keeps your root domain free for other projects.
+⚬ It unlocks HTTPS, which removes the browser's "Not Secure" warning when reviewers click your link. You can either put a free Cloudflare proxy in front of your Lightsail static IP or add port 443 in [infra/main.tf](file:///Users/shawn/Documents/준비/interviews/New Western Corporate/intern-build-challenge/project/infra/main.tf) with a tiny Caddy container in [compose.yaml](file:///Users/shawn/Documents/준비/interviews/New Western Corporate/intern-build-challenge/project/compose.yaml) for automatic Let's Encrypt TLS.
+
+2. AWS vs. Vercel
+
+Stick with AWS (your Lightsail + Terraform + Docker Compose setup).
+
+⚬ Stack fit: Your app is a stateful FastAPI + PostgreSQL + React Docker stack using pg_advisory_xact_lock. Moving to Vercel would force you to refactor the backend for serverless functions and wire up a separate managed Postgres host, throwing away working code inside a 24-hour window.
+⚬ Hiring signal: Since AWS is a preferred skill, shipping on Lightsail with clean Terraform and Docker Compose hits the Independence & Shipping (20 pts) rubric and aligns with their stack—without over-engineering ECS/EKS/RDS.
+
+3. CI/CD: GitHub Actions vs. AWS
+
+Use GitHub Actions, and keep it lean.
+
+⚬ AWS CodePipeline/CodeBuild adds IAM roles, artifact buckets, and setup friction that won't earn extra points (the rubric explicitly says "Not gold-plated").
+⚬ A single .github/workflows/ci.yml that runs pytest, npm run build, and terraform validate on every push gives reviewers an immediate green checkmark right on your repo in ~5 minutes of setup. You can keep ./scripts/deploy.sh manual rather than burning time debugging SSH secrets in CI.
+
+4. What else matters most before submitting
+
+Focus only on high-signal items that protect your score:
+
+⚬ Verify persistence on the live URL: Load the messy sample, edit and approve a flagged record, refresh, then run ./scripts/deploy.sh a second time to prove the PostgreSQL volume actually survives a redeploy.
+⚬ Check on a real phone: Mobile usability is a floor requirement—test the table, review drawer, and source comparison modal on your phone before recording.
+⚬ Test a custom CSV upload + both exports: Confirm uploading a fresh CSV (not just the sample button) and downloading both Export CSV and Ready export work cleanly in production.
+⚬ Finish repo hygiene and docs: Remove the two stray scratch files (dashboard, thought process), fix the broken templates/SUBMISSION.md link and test count (8 → 15), rewrite AI_LOG.md and DECISION_LOG.md in first person with your start/end times and hours, and include your exported AI chat history.
+⚬ Record the 3–5 min walkthrough on the live URL: Hit the five beats from [SUBMISSION.md](file:///Users/shawn/Documents/준비/interviews/New Western Corporate/intern-build-challenge/templates/SUBMISSION.md)—especially the 124 vs. 120 AI catch and why you chose weighted median + address identity.
+⚬ Skip the traps: Don't add authentication, don't migrate to RDS/ECS, and don't try to wire the browser-only Rules draft tab into the backend right now—just note it as a deliberate cut/prototype in your decision log.
+
+If you'd like, I can add a lean .github/workflows/ci.yml and (if you want Caddy HTTPS on wiycs.org) update infra/main.tf and compose.yaml for port 443.
+
+Wed Dec 23 2026 22:38:45
+Q: How can we implement: AI-assisted matching for near-duplicates, with human confirmation.
+What are your thoughts on using JEV(https://typesafe.ai/blog/introducing-system-one-models-and-jev)
+
+A:
+Thoughts on using TypeSafe's Jev
+
+Jev is a very strong fit for near-duplicate property matching—arguably better than a standard chat LLM—with two trade-offs to design around:
+
+⚬ Built for this exact pattern: Jev is a "System One" decision model that takes structured JSON state and typed questions (Noul, Choice, Score) and evaluates all questions in parallel without generating free text. TypeSafe even documents a dedicated "Collapse duplicates" pattern using Noul (a yes/no probability from 0 to 1) across candidate pairs in a single request.
+⚬ Calibrated probabilities for human-in-the-loop routing: Because Jev is trained with Reinforcement Learning for Calibrated Decisions (RLCD), its output probabilities are calibrated rather than overconfident text guesses. That lets you cleanly separate low-probability noise from uncertain pairs that belong in a human merge queue.
+⚬ Fast and cheap: TypeSafe reports 70–500 ms end-to-end latency, and jev-1.16.0 is priced at $0.021 per million input tokens with free output tokens—so scoring a batch of candidate pairs costs fractions of a cent and avoids the latency and JSON-parsing fragility of an autoregressive LLM.
+⚬ Rubric upside: Using Jev for calibrated probabilistic triage (instead of bolting on a generic chatbot) is a standout story for AI creativity and verification (25 pts) and fits your existing evidence-first architecture.
+
+Two caveats to handle up front:
+
+1. Jev doesn't generate prose explanations: It won't write "Same ZIP and price, likely transposed street number." You get explainability by pairing the Noul match probability with a structured Choice question (e.g., address_typo / formatting_variant / same_building_different_unit / distinct_properties) in the same parallel request, plus deterministic field-diff highlights in your UI.
+2. Keep it optional and respect your 24-hour clock: Guard Jev behind TYPESAFE_API_KEY with a clean fallback to deterministic candidate scoring if the key is missing or the API errors. And get your AWS deploy, GitHub repo, logs, and walkthrough done first—only add this if you have ~2–3 focused hours left to build and test it cleanly.
+
+How to implement AI-assisted near-duplicate matching in Property Ledger
+
+This plugs directly into your existing Property, Observation, and AuditEvent tables in [models.py](file:///Users/shawn/Documents/준비/interviews/New Western Corporate/intern-build-challenge/project/backend/app/models.py) and [service.py](file:///Users/shawn/Documents/준비/interviews/New Western Corporate/intern-build-challenge/project/backend/app/service.py):
+
+1. Deterministic candidate blocking (Python, before any AI call)
+
+Never send all N(N-1)/2 pairs to Jev (120 properties = 7,140 pairs, which exceeds single-request context limits and wastes tokens). Follow TypeSafe's "code first" rule and shortlist candidate pairs inside the same (city, state) where:
+
+⚬ Normalized addresses have high token/character similarity (e.g., same street name or SequenceMatcher ratio >= 0.72), or
+⚬ Different addresses share strong physical/listing overlap (same ZIP + same beds + matching sqft or list_price—for example, in messy-properties.csv, 995 Ash Ave and 7561 Ash Ave in Houston share ZIP 77098, 3 beds, and $256,000, and 5917 Cedar Blvd / 6857 Cedar Blvd in Kansas City share 2 beds and 3,055 sqft).
+⚬ Explicitly skip pairs that differ only by unit number (Unit A vs. Unit B) unless you want them flagged as same_building_different_unit.
+
+2. Batch scoring with Jev (one parallel request)
+
+Call POST https://api.typesafe.ai/v1/systemone with a pinned model ID (jev-1.16.0):
+
+⚬ state: Compact JSON map of the shortlisted properties (address, city, state, zip, property*type, beds, baths, sqft, year_built, list_price, sources).
+⚬ questions: For each candidate pair (a, b), ask:
+⚬ A Noul question (same_property*{a}_{b}): "Do property a and property b refer to the same physical real estate property?" with explicit criteria stating that different units in the same building or nearby houses on the same street with different specs are no.
+⚬ An optional Choice question (reason_{a}\_{b}) for the most likely relationship (address_typo, alias_or_format_variant, different_unit_same_building, unrelated_nearby_property).
+⚬ Persist any pair above a review threshold (e.g., noul >= 0.45) into a new merge_candidates table (property_a_id, property_b_id, probability, reason_code, model_id, status: pending | merged | dismissed, note). Never auto-merge.
+
+3. Human confirmation UI + auditable merge transaction
+
+⚬ UI: Add a Potential duplicates panel in the Review queue (reusing your side-by-side layout from [source-records.tsx](file:///Users/shawn/Documents/준비/interviews/New Western Corporate/intern-build-challenge/project/frontend/src/source-records.tsx)) showing Property A vs. Property B, Jev's calibrated match percentage, highlighted matching/conflicting fields, a primary-address picker, and Merge / Not a duplicate buttons.
+⚬ Dismiss (Not a duplicate): Marks the pair dismissed in merge_candidates so future imports don't resurface it.
+⚬ Confirm (Merge): Inside lock_writes(session) in [service.py](file:///Users/shawn/Documents/준비/interviews/New Western Corporate/intern-build-challenge/project/backend/app/service.py):
+
+1. Reassign all Observation.property_id rows from the absorbed property to the kept property.
+2. Re-run reconcile_property(...) on the kept property so weighted voting recalculates across the combined evidence.
+3. Record a merged_property AuditEvent logging the absorbed address, Jev model_id and probability, and reviewer note.
+4. Mark the absorbed property as merged/excluded (or delete it after copying its audit trail) and mark the candidate merged.
+
+5. Tests
+
+In backend/tests/, mock the Jev HTTP call so your test suite stays fast and deterministic, verifying:
+
+⚬ Candidate blocking generates plausible pairs without flagging distinct units.
+⚬ Pairs below threshold are ignored; pairs above threshold land in the merge queue.
+⚬ Dismissing a pair persists across re-imports.
+⚬ Confirming a merge moves observations, recalculates canonical values, writes the audit event, and persists across requests.
+
+If you decide you want to build this now, tell me whether you already have a TYPESAFE_API_KEY (or want it built with a clean deterministic fallback + Jev adapter ready for the key) and I can map out or implement the backend + UI changes.

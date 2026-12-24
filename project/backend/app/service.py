@@ -1,19 +1,22 @@
 """Application transactions for cumulative imports, review, reporting and export."""
 
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 import csv
 import hashlib
 import io
 import json
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import aliased
 
-from .models import AuditEvent, ImportBatch, Observation, Property, lock_writes, now
+from .models import AuditEvent, ImportBatch, ImportRollback, Observation, Property, PropertyMatch, lock_writes, now
 from .rules import FIELDS, IDENTITY_FIELDS, SOURCE_WEIGHTS, consolidate_review_tags, issue, normalize_row, parse_field, reconcile
 
 MAX_CSV_BYTES = 5 * 1024 * 1024
 MAX_ROWS = 10_000
+ROLLBACK_REVIEW = "review_reopened"
 
 
 class ImportError(ValueError):
@@ -26,6 +29,20 @@ class ReviewError(ValueError):
 
 class StaleReviewError(ReviewError):
     pass
+
+
+class RollbackConflict(ValueError):
+    pass
+
+
+@dataclass
+class RollbackImpact:
+    property: Property
+    archive: bool
+    lost_overrides: list[str]
+    reopen_review: bool
+    prior_status: str
+    prior_note: str | None
 
 
 def digest(data):
@@ -66,7 +83,7 @@ def add_event(session, property, action, reason, *, actor="system", batch_id=Non
 def apply_review_tag_policy(session):
     """Update existing catalogs to the current field-level review policy."""
     lock_writes(session)
-    for observation in session.scalars(select(Observation)):
+    for observation in session.scalars(active_observations()):
         issues = [
             {**item, "severity": "info"} if item["field"] == "listed_date" and item["severity"] == "review" else item
             for item in observation.issues
@@ -74,7 +91,7 @@ def apply_review_tag_policy(session):
         if issues != observation.issues:
             observation.issues = issues
 
-    for property in session.scalars(select(Property)):
+    for property in session.scalars(select(Property).where(Property.observation_count > 0)):
         original_tags = property.tags
         filtered = [tag for tag in original_tags if tag["field"] != "listed_date" or tag["code"] == "reviewer_override"]
         tags = consolidate_review_tags(filtered)
@@ -118,13 +135,48 @@ def baseline_ids(session):
     return {batch.id for batch in session.scalars(select(ImportBatch)) if batch.report.get("baseline")}
 
 
-def reconcile_property(session, property, batch, baseline_batch_ids):
-    observations = list(session.scalars(select(Observation).where(Observation.property_id == property.id).order_by(Observation.id)))
+def active_observations():
+    return select(Observation).where(Observation.batch_id.not_in(select(ImportRollback.batch_id)))
+
+
+def confirmed_matches(session):
+    return list(session.scalars(select(PropertyMatch).where(PropertyMatch.status == "merged")))
+
+
+def pending_matches(session):
+    left, right = aliased(Property), aliased(Property)
+    return list(session.execute(select(PropertyMatch, left, right)
+        .join(left, left.id == PropertyMatch.left_id).join(right, right.id == PropertyMatch.right_id)
+        .where(PropertyMatch.status.in_(("pending", "reopened")),
+               left.observation_count > 0, right.observation_count > 0,
+               left.review_status != "rejected", right.review_status != "rejected",
+               left.version == PropertyMatch.left_version, right.version == PropertyMatch.right_version)))
+
+
+def property_observations(session, property_id):
+    match = session.scalar(select(PropertyMatch).where(PropertyMatch.status == "merged", PropertyMatch.kept_property_id == property_id))
+    member_ids = [property_id, match.absorbed_id] if match else [property_id]
+    return list(session.scalars(active_observations().where(Observation.property_id.in_(member_ids))
+                                .order_by(Observation.property_id != property_id, Observation.id)))
+
+
+def combined_overrides(session, property, observations):
+    absorbed_id = next((row.property_id for row in observations if row.property_id != property.id), None)
+    if absorbed_id is None:
+        return property.overrides
+    absorbed = session.get(Property, absorbed_id)
+    return {**absorbed.overrides, **property.overrides}
+
+
+def reconcile_property(session, property, batch, baseline_batch_ids, *, rolling_back=False):
+    observations = property_observations(session, property.id)
+    overrides = combined_overrides(session, property, observations)
     previous_values = property.values or {}
     previous_status = property.review_status
-    previous_automatic = {field: details["value"] for field, details in property.evidence.items()}
+    previous_automatic = {} if rolling_back else {field: details["value"] for field, details in property.evidence.items()}
     values, tags, evidence = reconcile(observations, previous_automatic, baseline_batch_ids)
-    values, tags, evidence = apply_overrides(values, tags, evidence, property.overrides)
+    values, tags, evidence = apply_overrides(values, tags, evidence, overrides)
+    tags.extend(tag for tag in property.tags if tag["code"] == ROLLBACK_REVIEW)
     property.values = values
     property.tags = tags
     property.evidence = evidence
@@ -143,12 +195,13 @@ def reconcile_property(session, property, batch, baseline_batch_ids):
             details = evidence.get(field)
             if details:
                 reason = f"{details['method'].replace('_', ' ').capitalize()}; {details['total_weight']} total voting weight."
-                if field in property.overrides:
+                if field in overrides:
                     reason = "Retained an explicit reviewer override."
             else:
                 reason = "Canonical identity derived from normalized address, city and state."
-            add_event(session, property, "reconciled", reason, batch_id=batch.id, field=field, before=before, after=value)
-    add_event(session, property, "evidence_imported", f"Reconciled {len(observations)} stored observations; {sum(tag['severity'] == 'review' for tag in tags)} review tags.", batch_id=batch.id, before=previous_status, after=property.review_status)
+            add_event(session, property, "reconciled", reason, batch_id=batch.id if batch else None, field=field, before=before, after=value)
+    if batch and not rolling_back:
+        add_event(session, property, "evidence_imported", f"Reconciled {len(observations)} stored observations; {sum(tag['severity'] == 'review' for tag in tags)} review tags.", batch_id=batch.id, before=previous_status, after=property.review_status)
     return observations
 
 
@@ -165,6 +218,8 @@ def import_csv(session, filename, data, *, baseline=False):
     session.flush()
     baseline_batch_ids = baseline_ids(session)
     affected = {}
+    by_identity = {}
+    alias_targets = {match.absorbed_id: match.kept_property_id for match in confirmed_matches(session)}
     new_properties = set()
     before = Counter()
     new_observations = already_seen = quarantined = 0
@@ -178,13 +233,17 @@ def import_csv(session, filename, data, *, baseline=False):
         key = normalized["key"]
         property = None
         if key:
-            property = affected.get(key) or session.scalar(select(Property).where(Property.identity_key == key))
+            property = by_identity.get(key) or session.scalar(select(Property).where(Property.identity_key == key))
             if property is None:
                 property = Property(identity_key=key, values={}, tags=[], evidence={}, overrides={}, sources=[], observation_count=0, review_status="ready", version=0)
                 session.add(property)
                 session.flush()
-                new_properties.add(property.id)
-            affected[key] = property
+            by_identity[key] = property
+            target_id = alias_targets.get(property.id, property.id)
+            target = property if target_id == property.id else session.get(Property, target_id)
+            if target.observation_count == 0:
+                new_properties.add(target.id)
+            affected[target.id] = target
         else:
             quarantined += 1
             before.update(counted_input_issues(normalized["issues"]))
@@ -221,10 +280,153 @@ def import_csv(session, filename, data, *, baseline=False):
     return {**batch_summary(batch), "repeat_upload": False}
 
 
+def latest_active_batch_id(session):
+    return session.scalar(select(ImportBatch.id).where(ImportBatch.id.not_in(select(ImportRollback.batch_id))).order_by(ImportBatch.id.desc()).limit(1))
+
+
+def rollback_plan(session, batch):
+    if batch.report.get("baseline"):
+        raise RollbackConflict("The initial catalog is protected.")
+    if session.get(ImportRollback, batch.id) is not None:
+        raise RollbackConflict("This import has already been rolled back.")
+    if batch.id != latest_active_batch_id(session):
+        raise RollbackConflict("Only the latest active import can be rolled back.")
+
+    observations = list(session.scalars(select(Observation).where(Observation.batch_id == batch.id)))
+    merges = confirmed_matches(session)
+    reopened_matches = [match for match in merges if batch.id in match.support_batches]
+    split_ids = {property_id for match in reopened_matches for property_id in (match.left_id, match.right_id)}
+    alias_targets = {match.absorbed_id: match.kept_property_id for match in merges if batch.id not in match.support_batches}
+    affected_ids = {alias_targets.get(row.property_id, row.property_id) for row in observations if row.property_id is not None} | split_ids
+    properties = list(session.scalars(select(Property).where(Property.id.in_(affected_ids)).order_by(Property.id)))
+    origin_ids = affected_ids | {alias_id for alias_id, target_id in alias_targets.items() if target_id in affected_ids}
+    remaining = defaultdict(set)
+    for row in session.execute(active_observations().with_only_columns(Observation.property_id, Observation.id).where(
+        Observation.property_id.in_(origin_ids), Observation.batch_id != batch.id,
+    )):
+        remaining[alias_targets.get(row.property_id, row.property_id)].add(row.id)
+    events = session.scalars(select(AuditEvent).where(AuditEvent.property_id.in_(affected_ids), or_(
+        and_(AuditEvent.action == "evidence_imported", AuditEvent.batch_id == batch.id),
+        and_(AuditEvent.actor == "reviewer", AuditEvent.action.in_(("approve", "edit", "reject"))),
+    )).order_by(AuditEvent.id))
+    imports, reviews = {}, {}
+    for event in events:
+        if event.action == "evidence_imported":
+            imports[event.property_id] = event
+        else:
+            reviews[event.property_id] = event
+
+    impacts = []
+    for property in properties:
+        import_event = imports.get(property.id)
+        review = reviews.get(property.id)
+        surviving_observations = remaining[property.id]
+        lost_overrides = [field for field, override in property.overrides.items()
+                          if override.get("source_observation_id") is not None and override["source_observation_id"] not in surviving_observations]
+        archive = not surviving_observations
+        reviewed_after_import = review and import_event and review.id > import_event.id
+        reopen = not archive and (property.id in split_ids or bool(lost_overrides) or (reviewed_after_import and property.review_status in ("approved", "rejected")))
+        prior_status = import_event.before if import_event else property.review_status
+        prior_note = property.review_note
+        if not reviewed_after_import and review and prior_status in ("approved", "rejected"):
+            default_note = f"Reviewer {'rejected' if review.action == 'reject' else 'approved'} the record."
+            prior_note = None if review.reason == default_note else review.reason
+        impacts.append(RollbackImpact(property, archive, lost_overrides, bool(reopen), prior_status, prior_note))
+
+    summary = {
+        "version": digest(json.dumps([batch.id, [(property.id, property.version) for property in properties]]).encode()),
+        "observations_removed": len(observations),
+        "properties_removed": sum(item.archive and item.property.observation_count > 0 for item in impacts),
+        "properties_recalculated": sum(not item.archive for item in impacts),
+        "properties_restored": sum(not item.archive and item.property.observation_count == 0 for item in impacts),
+        "reviews_reopened": sum(item.reopen_review for item in impacts),
+        "matches_reopened": len(reopened_matches),
+    }
+    return summary, impacts, observations, reopened_matches
+
+
+def preview_rollback(session, batch_id):
+    lock_writes(session)
+    batch = session.get(ImportBatch, batch_id)
+    if batch is None:
+        return None
+    summary, _, _, _ = rollback_plan(session, batch)
+    return summary
+
+
+def rollback_import(session, batch_id, version):
+    lock_writes(session)
+    batch = session.get(ImportBatch, batch_id)
+    if batch is None:
+        return None
+    summary, impacts, observations, reopened_matches = rollback_plan(session, batch)
+    if summary.pop("version") != version:
+        raise RollbackConflict("The catalog changed after this preview. Open a new preview to review the latest impact.")
+
+    rollback = ImportRollback(batch_id=batch.id, fingerprint=batch.fingerprint, impact=summary)
+    session.add(rollback)
+    # Release the deduplication keys while retaining original raw evidence and import history.
+    batch.fingerprint = f"archived:{batch.id}"
+    for observation in observations:
+        observation.fingerprint = f"archived:{observation.id}"
+    for match in reopened_matches:
+        match.status = "reopened"
+        match.probability = match.model = match.requested_model = None
+    session.flush()
+
+    baseline_batch_ids = baseline_ids(session)
+    for impact in impacts:
+        property = impact.property
+        previous_status = property.review_status
+        for field in impact.lost_overrides:
+            add_event(session, property, "source_override_removed", "The selected source is no longer part of this property's active evidence after rollback.",
+                      batch_id=batch.id, field=field, before=property.overrides[field])
+        property.overrides = {field: override for field, override in property.overrides.items() if field not in impact.lost_overrides}
+        if impact.archive:
+            property.observation_count = 0
+            property.sources = []
+            property.evidence = {}
+            property.tags = []
+            property.review_status = "ready"
+            property.review_note = None
+            property.version += 1
+            property.updated_at = now()
+            reason = "Archived the property because it has no remaining source observations."
+        else:
+            reconcile_property(session, property, batch, baseline_batch_ids, rolling_back=True)
+            if impact.reopen_review:
+                reason = "An import was rolled back after review. Confirm the remaining source evidence."
+                property.tags = [tag for tag in property.tags if tag["code"] != ROLLBACK_REVIEW]
+                property.tags = [*property.tags, issue("address", ROLLBACK_REVIEW, reason)]
+                property.review_status = "needs_review"
+                property.review_note = None
+            elif any(tag["code"] == ROLLBACK_REVIEW for tag in property.tags):
+                reason = "Recalculated the property from its remaining source observations."
+                property.review_status = "needs_review"
+                property.review_note = None
+            else:
+                reason = "Recalculated the property from its remaining source observations."
+                if impact.prior_status in ("approved", "rejected"):
+                    property.review_status = impact.prior_status
+                    property.review_note = impact.prior_note
+                else:
+                    property.review_status = "needs_review" if any(tag["severity"] == "review" for tag in property.tags) else "ready"
+                    property.review_note = None
+        add_event(session, property, "import_rolled_back", reason, actor="reviewer", batch_id=batch.id,
+                  before=previous_status, after="archived" if impact.archive else property.review_status)
+    for match in reopened_matches:
+        left, right = session.get(Property, match.left_id), session.get(Property, match.right_id)
+        match.left_version, match.right_version = left.version, right.version
+        add_event(session, left, "duplicate_match_reopened", "Rollback removed evidence used to confirm the merge.", batch_id=batch.id, before=match.kept_property_id, after=match.id)
+        add_event(session, right, "duplicate_match_reopened", "Rollback removed evidence used to confirm the merge.", batch_id=batch.id, before=match.kept_property_id, after=match.id)
+    session.commit()
+    return {"batch_id": batch.id, "rolled_back_at": rollback.created_at.isoformat(), **rollback.impact}
+
+
 def review_property(session, property_id, *, action, version, edits, note, source_selections=None):
     lock_writes(session)
     property = session.get(Property, property_id)
-    if property is None:
+    if property is None or property.observation_count == 0:
         return None
     if property.version != version:
         raise StaleReviewError("This record changed while you were reviewing it. Refresh and review the latest evidence.")
@@ -237,7 +439,7 @@ def review_property(session, property_id, *, action, version, edits, note, sourc
             raise ReviewError("Choose at least one field to edit.")
         if set(edits).intersection(source_selections):
             raise ReviewError("Choose either a manual value or a source record for each field.")
-        observations = list(session.scalars(select(Observation).where(Observation.property_id == property.id).order_by(Observation.id)))
+        observations = property_observations(session, property.id)
         observations_by_id = {observation.id: observation for observation in observations}
         overrides = dict(property.overrides)
         chosen_values = dict(edits)
@@ -271,7 +473,8 @@ def review_property(session, property_id, *, action, version, edits, note, sourc
         property.overrides = overrides
         automatic = {field: details["value"] for field, details in property.evidence.items()}
         values, tags, evidence = reconcile(observations, automatic, baseline_ids(session))
-        property.values, property.tags, property.evidence = apply_overrides(values, tags, evidence, overrides)
+        property.values, property.tags, property.evidence = apply_overrides(values, tags, evidence, combined_overrides(session, property, observations))
+    property.tags = [tag for tag in property.tags if tag["code"] != ROLLBACK_REVIEW]
     property.review_status = "rejected" if action == "reject" else "approved"
     property.review_note = note or None
     property.version += 1
@@ -308,13 +511,16 @@ def property_summary(property, record_refs):
 
 def list_properties(session):
     refs_by_property = defaultdict(list)
+    alias_targets = {match.absorbed_id: match.kept_property_id for match in confirmed_matches(session)}
     observations = session.execute(
-        select(Observation.property_id, Observation.id, Observation.batch_id, Observation.source, Observation.raw)
+        active_observations().with_only_columns(Observation.property_id, Observation.id, Observation.batch_id, Observation.source, Observation.raw)
         .where(Observation.property_id.is_not(None)).order_by(Observation.id)
     )
     for observation in observations:
-        refs_by_property[observation.property_id].append(observation_ref(observation))
-    return [property_summary(property, refs_by_property[property.id]) for property in session.scalars(select(Property).order_by(Property.id))]
+        target_id = alias_targets.get(observation.property_id, observation.property_id)
+        refs_by_property[target_id].append(observation_ref(observation))
+    properties = session.scalars(select(Property).where(Property.observation_count > 0).order_by(Property.id))
+    return [property_summary(property, refs_by_property[property.id]) for property in properties]
 
 
 def observation_summary(observation):
@@ -326,16 +532,19 @@ def event_summary(event):
 
 
 def property_detail(session, property):
-    observations = list(session.scalars(select(Observation).where(Observation.property_id == property.id).order_by(Observation.id)))
+    observations = property_observations(session, property.id)
     events = session.scalars(select(AuditEvent).where(AuditEvent.property_id == property.id).order_by(AuditEvent.id.desc()))
-    return {**property_summary(property, [observation_ref(item) for item in observations]), "evidence": property.evidence, "overrides": property.overrides, "observations": [observation_summary(item) for item in observations], "audit": [event_summary(item) for item in events]}
+    return {**property_summary(property, [observation_ref(item) for item in observations]), "evidence": property.evidence, "overrides": combined_overrides(session, property, observations), "observations": [observation_summary(item) for item in observations], "audit": [event_summary(item) for item in events]}
 
 
 def dashboard(session):
-    properties = list(session.scalars(select(Property).order_by(Property.id)))
+    properties = list(session.scalars(select(Property).where(Property.observation_count > 0).order_by(Property.id)))
     batches = list(session.scalars(select(ImportBatch).order_by(ImportBatch.id.desc())))
-    observations = list(session.scalars(select(Observation)))
+    rollbacks = {rollback.batch_id: rollback for rollback in session.scalars(select(ImportRollback))}
+    latest_active = next((batch.id for batch in batches if batch.id not in rollbacks), None)
+    observations = list(session.scalars(active_observations()))
     states = Counter(property.review_status for property in properties)
+    awaiting_match = {property_id for match, _, _ in pending_matches(session) for property_id in (match.left_id, match.right_id)}
     source_stats = defaultdict(lambda: {"observations": 0, "flagged_rows": 0, "missing_fields": 0, "invalid_fields": 0})
     for observation in observations:
         stats = source_stats[observation.source]
@@ -345,9 +554,12 @@ def dashboard(session):
         stats["invalid_fields"] += sum(item["code"] in ("invalid", "invalid_identity") and item["severity"] == "review" for item in observation.issues)
     return {
         "properties": len(properties), "observations": len(observations), "quarantined": sum(item.property_id is None for item in observations),
-        "needs_review": states["needs_review"], "ready": states["ready"] + states["approved"], "rejected": states["rejected"],
+        "needs_review": states["needs_review"], "ready": sum(property.review_status in ("ready", "approved") and property.id not in awaiting_match for property in properties), "rejected": states["rejected"],
         "merged": sum(max(0, property.observation_count - 1) for property in properties),
-        "imports": [batch_summary(batch) for batch in batches],
+        "imports": [{**batch_summary(batch),
+                     "can_rollback": batch.id == latest_active and not batch.report.get("baseline"),
+                     "rolled_back_at": rollbacks[batch.id].created_at.isoformat() if batch.id in rollbacks else None}
+                    for batch in batches],
         "source_stats": [{"source": source, **stats, "weights": SOURCE_WEIGHTS.get(source, {"physical": 1, "listing": 1, "estimate": 1})} for source, stats in sorted(source_stats.items())],
     }
 
@@ -359,13 +571,14 @@ def safe_csv_cell(value):
 
 
 def export_csv(session, reviewed_only=False):
-    properties = session.scalars(select(Property).where(Property.review_status != "rejected").order_by(Property.id))
+    properties = session.scalars(select(Property).where(Property.observation_count > 0, Property.review_status != "rejected").order_by(Property.id))
+    awaiting_match = {property_id for match, _, _ in pending_matches(session) for property_id in (match.left_id, match.right_id)} if reviewed_only else set()
     output = io.StringIO(newline="")
     columns = ["property_id", *IDENTITY_FIELDS, *FIELDS, "review_status", "sources", "observation_count", "review_tags", "tags"]
     writer = csv.DictWriter(output, fieldnames=columns)
     writer.writeheader()
     for property in properties:
-        if reviewed_only and property.review_status == "needs_review":
+        if reviewed_only and (property.review_status == "needs_review" or property.id in awaiting_match):
             continue
         review_tags = [tag for tag in property.tags if tag["severity"] == "review"]
         row = {"property_id": property.id, **property.values, "review_status": property.review_status, "sources": "; ".join(property.sources), "observation_count": property.observation_count, "review_tags": json.dumps(review_tags, ensure_ascii=False), "tags": json.dumps(property.tags, ensure_ascii=False)}

@@ -1,0 +1,40 @@
+services:
+  app:
+    ports: !reset []
+  proxy:
+    image: caddy:2.11-alpine
+    restart: unless-stopped
+    environment:
+      CADDY_SITES: ${PUBLIC_IP:?Set PUBLIC_IP to the Lightsail static IPv4 address}${APP_DOMAIN:+, ${APP_DOMAIN}}
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+
+configs:
+  caddyfile:
+    content: |
+      {
+        default_sni ${PUBLIC_IP}
+      }
+
+      {$$CADDY_SITES} {
+        tls {
+          issuer acme {
+            profile shortlived
+          }
+        }
+        reverse_proxy app:8000
+      }
+
+volumes:
+  caddy-data:
+  caddy-config:

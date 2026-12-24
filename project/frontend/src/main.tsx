@@ -1,10 +1,12 @@
 import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AlertCircle, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUp, Building2, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Database, FileUp, GitMerge, Layers3, LoaderCircle, Search, UploadCloud, X } from 'lucide-react';
-import type { Dashboard, Evidence, ImportReport, Observation, Property, PropertyDetail, ReviewStatus, Tag, Value } from './types';
+import type { Dashboard, Evidence, ImportReport, Observation, Property, PropertyDetail, ReviewStatus, RollbackImpact, Tag, Value } from './types';
 import { displayValue, fieldLabels, numberFormat, valueText } from './format';
 import { RecordBadge, SourceComparison, SourceRecord } from './source-records';
 import { RulesDraft } from './rules-draft';
+import { PossibleDuplicates } from './possible-duplicates';
+import { request } from './api';
 import './style.css';
 
 const issueLabels: Record<string, string> = { missing: 'Missing values', invalid: 'Invalid values', invalid_identity: 'Unusable identities', normalized: 'Formatting issues', duplicate: 'Duplicate observations', conflict: 'Conflicting fields', tie: 'Tied votes', suspicious: 'Suspicious values', ambiguous_date: 'Ambiguous dates', inferred: 'Values recovered', reviewer_override: 'Reviewer override' };
@@ -16,20 +18,12 @@ const reviewIssueStyles: Record<string, { label: string; tone: string; priority:
   conflict: { label: 'Conflict', tone: 'conflict', priority: 3 },
   tie: { label: 'Tied vote', tone: 'ambiguity', priority: 4 },
   ambiguous_date: { label: 'Ambiguous', tone: 'ambiguity', priority: 4 },
+  review_reopened: { label: 'Review reopened', tone: 'ambiguity', priority: 4 },
 };
 const statusLabels: Record<ReviewStatus, string> = { ready: 'Ready', needs_review: 'Needs review', approved: 'Approved', rejected: 'Rejected' };
 function timeText(value: string): string {
   const normalized = /Z$|[+-]\d{2}:\d{2}$/.test(value) ? value : `${value}Z`;
   return new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(normalized));
-}
-
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`/api${path}`, options);
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new Error(typeof body.detail === 'string' ? body.detail : `Request failed (${response.status}).`);
-  }
-  return response.json();
 }
 
 function submitReview(property: PropertyDetail, action: 'approve' | 'reject' | 'edit', edits: Record<string, string>, note: string, sourceSelections: Record<string, number> = {}) {
@@ -43,13 +37,17 @@ function StatusBadge({ status }: { status: ReviewStatus }) {
   return <span className={`status ${status}`}><i />{statusLabels[status]}</span>;
 }
 
-function Report({ report, expanded = false, onQuarantine }: { report: ImportReport; expanded?: boolean; onQuarantine: () => void }) {
+function Report({ report, expanded = false, onQuarantine, onRollback, onArchive }: { report: ImportReport; expanded?: boolean; onQuarantine: () => void; onRollback?: () => void; onArchive?: () => void }) {
   const issueCodes = [...new Set([...Object.keys(report.before), ...Object.keys(report.after)])].sort((a, b) => (report.before[b] || 0) - (report.before[a] || 0));
   return <section className="card import-report">
-    <div className="section-heading"><div><p className="eyebrow">{report.baseline ? "Initial catalog" : `Import #${report.id}`}</p><h2>{report.filename}</h2><p className="muted small">{timeText(report.created_at)}</p></div><span className="complete"><CheckCircle2 size={15} /> Processed</span></div>
+    <div className="section-heading"><div><p className="eyebrow">{report.baseline ? "Initial catalog" : `Import #${report.id}`}</p><h2>{report.filename}</h2><p className="muted small">{timeText(report.created_at)}</p></div><div className="import-report-actions">
+      {report.rolled_back_at ? <span className="muted small" title={timeText(report.rolled_back_at)}>Rolled back</span> : <span className="complete"><CheckCircle2 size={15} /> Processed</span>}
+      {onRollback && <button className="button danger small-button" onClick={onRollback}>Roll back import</button>}
+      {onArchive && <button className="button secondary small-button" onClick={onArchive}>Archived records</button>}
+    </div></div>
     <div className="report-numbers">
       {[['Received', report.records_received], ['New properties', report.new_properties], ['Updated properties', report.updated_properties], ['Merged observations', report.merged_observations], ['Fields recovered', report.fields_inferred]].map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}
-      {report.quarantined > 0 && <button className="quarantine-link" onClick={onQuarantine}><span>Quarantined</span><strong>{report.quarantined}</strong></button>}
+      {report.quarantined > 0 && (report.rolled_back_at ? <div><span>Quarantined</span><strong>{report.quarantined}</strong></div> : <button className="quarantine-link" onClick={onQuarantine}><span>Quarantined</span><strong>{report.quarantined}</strong></button>)}
       {report.already_seen > 0 && <div><span>Already imported</span><strong>{report.already_seen}</strong></div>}
     </div>
     <details open={expanded || undefined} className="report-details"><summary>Before and after <ChevronDown size={16} /></summary>
@@ -58,6 +56,50 @@ function Report({ report, expanded = false, onQuarantine }: { report: ImportRepo
       {issueCodes.filter(code => (report.before[code] || report.after[code])).map(code => <div className="quality-row" key={code}><span>{issueLabels[code] || code}</span><strong>{report.before[code] || 0}</strong><strong className={(report.after[code] || 0) > 0 ? 'amber-text' : 'green-text'}>{report.after[code] || 0}</strong></div>)}</div>
     </details>
   </section>;
+}
+
+function RollbackDialog({ report, onClose, onDone }: { report: ImportReport; onClose: () => void; onDone: (impact: RollbackImpact) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [preview, setPreview] = useState<(RollbackImpact & { version: string }) | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const path = `/imports/${report.id}/rollback`;
+
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    const controller = new AbortController();
+    request<RollbackImpact & { version: string }>(path, { signal: controller.signal })
+      .then(setPreview).catch(error => { if (!controller.signal.aborted) setError(error.message); });
+    return () => { controller.abort(); element?.close(); };
+  }, [path]);
+
+  async function confirm() {
+    if (!preview) return;
+    setBusy(true);
+    try {
+      const impact = await request<RollbackImpact>(path, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: preview.version }),
+      });
+      onDone(impact);
+    } catch (error) {
+      setError((error as Error).message);
+      setBusy(false);
+    }
+  }
+
+  return <dialog ref={dialog} className="rollback-dialog" aria-labelledby="rollback-title" onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
+    <h2 id="rollback-title">Roll back {report.filename}?</h2>
+    <p className="muted small">This removes the import’s observations from the catalog. The file’s history and original records remain available.</p>
+    {error && <div className="error" role="alert">{error}</div>}
+    {!preview && !error && <p className="muted small" role="status">Checking rollback impact…</p>}
+    {preview && <dl className="rollback-impact">
+      {([['Observations removed', preview.observations_removed], ['Properties removed', preview.properties_removed], ['Properties recalculated', preview.properties_recalculated], ['Reviews reopened', preview.reviews_reopened]] as const).map(([label, count]) => <div key={label}><dt>{label}</dt><dd>{numberFormat.format(count)}</dd></div>)}
+      {!!preview.properties_restored && <div><dt>Properties restored</dt><dd>{numberFormat.format(preview.properties_restored)}</dd></div>}
+      {!!preview.matches_reopened && <div><dt>Duplicate matches reopened</dt><dd>{numberFormat.format(preview.matches_reopened)}</dd></div>}
+    </dl>}
+    <div className="rollback-actions"><button className="button secondary" autoFocus disabled={busy} onClick={onClose}>{error ? 'Close' : 'Cancel'}</button><button className="button danger" disabled={!preview || busy || !!error} onClick={() => void confirm()}>{busy ? 'Rolling back…' : 'Confirm rollback'}</button></div>
+  </dialog>;
 }
 
 function metricIcon(label: string) {
@@ -170,6 +212,7 @@ function Drawer({ property, focusedField, closing, comparisonOpen, onCompare, on
     {closing || !property ? <div className="drawer-body empty">{error ? <div className="error">{error}</div> : <><LoaderCircle className="spin" size={28} /><p>Loading property evidence…</p></>}</div> : <><nav className="drawer-tabs">{([['fields', 'Fields'], ['audit', 'Audit history']] as const).map(([key, label]) => <button key={key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>)}</nav>
     <div className="drawer-body">{error && <div className="error" role="alert">{error}</div>}{tab === 'fields' && <><div className="drawer-toolbar"><label className="check-label"><input type="checkbox" checked={onlyFlagged} onChange={event => setOnlyFlagged(event.target.checked)} /> Flagged fields only</label><button className="button secondary small-button" onClick={() => { setEditing(!editing); setEdits({}); }}>{editing ? 'Cancel edits' : 'Edit values'}</button></div>
       {property.review_note && <p className="review-note">Reviewer note: {property.review_note}</p>}
+      {property.tags.filter(tag => tag.code === 'review_reopened').map(tag => <p key={tag.code} className="tag-message review"><AlertCircle size={14} /><span>{tag.message}</span></p>)}
       {fields.map(field => <FieldEvidence key={field} field={field} evidence={property.evidence[field]} tags={property.tags.filter(tag => tag.field === field)} value={property.values[field]} draft={edits[field]} editing={editing} focused={field === focusedField} onEdit={(key, value) => setEdits(previous => ({ ...previous, [key]: value }))} />)}
       {!fields.length && <p className="muted">No flagged fields.</p>}
     </>}
@@ -197,7 +240,8 @@ function App() {
   const [drawerError, setDrawerError] = useState('');
   const [comparison, setComparison] = useState<{ id: number; property: PropertyDetail | null; error: string } | null>(null);
   const [comparisonBusy, setComparisonBusy] = useState(false);
-  const [quarantine, setQuarantine] = useState<{ report: ImportReport; rows: Observation[] } | null>(null);
+  const [importRecords, setImportRecords] = useState<{ report: ImportReport; rows: Observation[]; kind: 'quarantine' | 'archived'; offset: number; total: number } | null>(null);
+  const [rollbackReport, setRollbackReport] = useState<ImportReport | null>(null);
   const [importId, setImportId] = useState<number | null>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
   const selection = useRef<number | null>(null);
@@ -276,22 +320,54 @@ function App() {
     finally { setReviewBusy(false); }
   }
   async function showQuarantine(report: ImportReport) {
-    try { setQuarantine({ report, rows: await request<Observation[]>(`/imports/${report.id}/quarantine`) }); }
+    try {
+      const rows = await request<Observation[]>(`/imports/${report.id}/quarantine`);
+      setImportRecords({ report, rows, kind: 'quarantine', offset: 0, total: rows.length });
+    }
     catch (error) { setError((error as Error).message); }
   }
-  const latest = data?.imports.find(report => report.id === importId) ?? data?.imports[0];
-  return <><header className="app-header"><div className="header-inner"><div className="brand"><div className="brand-mark"><Building2 size={23} strokeWidth={2} /></div><span>Property Ledger</span></div><nav className="navigation">{([['properties', 'Properties'], ['review', 'Review queue'], ['imports', 'Imports'], ['sources', 'Sources'], ['rules', 'Rules']] as const).map(([key, label]) => <button key={key} className={view === key ? 'active' : ''} onClick={() => { setView(key); setError(''); }}>{label}{key === 'review' && !!data?.needs_review && <span className="nav-count">{data.needs_review}</span>}</button>)}</nav><div className="header-actions"><a className="button secondary export-button" href="/api/export.csv"><ArrowDownToLine size={17} /> <span>Export CSV</span></a><button className="button primary" disabled={uploading} onClick={() => uploadRef.current?.click()}>{uploading ? <LoaderCircle className="spin" size={17} /> : <UploadCloud size={17} />} <span>{uploading ? 'Importing…' : 'Import CSV'}</span></button><input type="file" accept=".csv,text/csv" ref={uploadRef} hidden onChange={event => { const file = event.target.files?.[0]; if (file) void runImport(file); }} /></div></div></header>
+
+  async function showArchive(report: ImportReport, offset = 0) {
+    try {
+      const { rows, total } = await request<{ rows: Observation[]; total: number }>(`/imports/${report.id}/archived-records?offset=${offset}`);
+      setImportRecords({ report, rows, kind: 'archived', offset, total });
+    } catch (error) { setError((error as Error).message); }
+  }
+
+  function finishRollback(impact: RollbackImpact) {
+    setRollbackReport(null);
+    setError('');
+    const count = impact.observations_removed;
+    setNotice(`Import rolled back. ${numberFormat.format(count)} source ${count === 1 ? 'record' : 'records'} archived.`);
+    void refresh().catch(error => setError(error.message));
+  }
+
+  const latest = data?.imports.find(report => !report.rolled_back_at);
+  const selectedImport = data?.imports.find(report => report.id === importId) ?? data?.imports[0];
+  return <><header className="app-header"><div className="header-inner"><a className="brand" href="/"><span className="brand-mark" aria-hidden="true"><Building2 size={23} strokeWidth={2} /></span><span>Property Ledger</span></a><nav className="navigation">{([['properties', 'Properties'], ['review', 'Review queue'], ['imports', 'Imports'], ['sources', 'Sources'], ['rules', 'Rules']] as const).map(([key, label]) => <button key={key} className={view === key ? 'active' : ''} onClick={() => { setView(key); setError(''); }}>{label}{key === 'review' && !!data?.needs_review && <span className="nav-count">{data.needs_review}</span>}</button>)}</nav><div className="header-actions"><a className="button secondary export-button" href="/api/export.csv"><ArrowDownToLine size={17} /> <span>Export CSV</span></a><button className="button primary" disabled={uploading} onClick={() => uploadRef.current?.click()}>{uploading ? <LoaderCircle className="spin" size={17} /> : <UploadCloud size={17} />} <span>{uploading ? 'Importing…' : 'Import CSV'}</span></button><input type="file" accept=".csv,text/csv" ref={uploadRef} hidden onChange={event => { const file = event.target.files?.[0]; if (file) void runImport(file); }} /></div></div></header>
     <main className="main"><section className="page-intro"><div><p className="eyebrow">Data workspace</p><h1>{view === 'properties' ? 'Property catalog' : view === 'review' ? 'Review queue' : view === 'imports' ? 'Import history' : view === 'rules' ? 'Reconciliation rules' : 'Source quality'}</h1><p>{view === 'rules' ? 'Configure how individual fields handle missing values, conflicts, and ties.' : 'Reconcile property records, inspect uncertainty, and export trustworthy data.'}</p></div>{data && view !== 'rules' && (view === 'properties' || view === 'imports' ? <button className="button secondary sample-button" disabled={uploading} onClick={() => runImport()}><FileUp size={16} /> Import messy sample</button> : <span className="live-label"><span /> Persistent catalog</span>)}</section>
       {error && <div className="error banner" role="alert"><AlertCircle size={19} /> <span>{error}</span><button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}><X size={16} /></button></div>}
       {notice && <div className="success banner" role="status"><CheckCircle2 size={19} /> <span>{notice}</span><button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice('')}><X size={16} /></button></div>}
       {!data ? <section className="card empty">{error ? <button className="button secondary" onClick={() => refresh().catch(error => setError(error.message))}>Retry</button> : <LoaderCircle className="spin" size={30} />}</section> : <>{view === 'properties' && <><Metrics data={data} onReview={() => setView('review')} />{latest && <Report key={latest.id} report={latest} onQuarantine={() => showQuarantine(latest)} />}<PropertyTable key="properties" properties={properties} reviewOnly={false} onSelect={openProperty} onCompare={openComparison} onSample={() => runImport()} busy={uploading} /></>}
-      {view === 'review' && <PropertyTable key="review" properties={properties} reviewOnly onSelect={openProperty} onCompare={openComparison} onSample={() => runImport()} busy={uploading} />}
-      {view === 'imports' && <>{data.imports.length === 0 ? <section className="card empty"><FileUp size={30} /><h3>No imports yet</h3><button className="button primary" disabled={uploading} onClick={() => uploadRef.current?.click()}>Import a CSV</button></section> : <div className="import-history">{latest && <Report key={latest.id} report={latest} expanded onQuarantine={() => showQuarantine(latest)} />}<section className="card history-card"><div className="table-heading"><h2>All imports</h2></div>{data.imports.map(report => <button key={report.id} className={`history-row ${latest?.id === report.id ? 'selected' : ''}`} onClick={() => setImportId(report.id)}><FileUp size={19} /><div><strong>{report.filename}</strong><p className="muted small">{timeText(report.created_at)}</p></div><span>{report.records_received} records</span><ChevronRight size={16} /></button>)}</section></div>}</>}
+      {view === 'review' && <><PossibleDuplicates onCatalogChange={() => void refresh().catch(error => setError(error.message))} /><PropertyTable key="review" properties={properties} reviewOnly onSelect={openProperty} onCompare={openComparison} onSample={() => runImport()} busy={uploading} /></>}
+      {view === 'imports' && <>{!selectedImport ? <section className="card empty"><FileUp size={30} /><h3>No imports yet</h3><button className="button primary" disabled={uploading} onClick={() => uploadRef.current?.click()}>Import a CSV</button></section> : <div className="import-history">
+        <Report key={selectedImport.id} report={selectedImport} expanded onQuarantine={() => showQuarantine(selectedImport)} onRollback={selectedImport.can_rollback && !uploading ? () => setRollbackReport(selectedImport) : undefined} onArchive={selectedImport.rolled_back_at && selectedImport.new_observations ? () => showArchive(selectedImport) : undefined} />
+        <section className="card history-card"><div className="table-heading"><h2>All imports</h2></div>{data.imports.map(report => <button key={report.id} className={`history-row ${selectedImport.id === report.id ? 'selected' : ''}`} onClick={() => setImportId(report.id)}><FileUp size={19} /><div><strong>{report.filename}</strong><p className="muted small">{report.rolled_back_at ? 'Rolled back · ' : ''}{timeText(report.created_at)}</p></div><span>{report.records_received} records</span><ChevronRight size={16} /></button>)}</section>
+      </div>}</>}
       {view === 'sources' && <Sources data={data} />}<div hidden={view !== 'rules'}><RulesDraft /></div></>}
       <footer className="app-footer"><span>Synthetic demo data · Address-based identity · Field-level voting</span><a href="/docs" target="_blank" rel="noreferrer">API documentation ↗</a></footer>
     </main>{selectedId !== null && <Drawer key={`${selectedId}-${detail?.version ?? 'loading'}`} property={detail} focusedField={focusedField} closing={loadingDetail} comparisonOpen={comparison !== null} onCompare={() => openComparison(selectedId)} onClose={closeProperty} onReview={review} busy={reviewBusy} error={drawerError} />}
     {comparison && <SourceComparison key={comparison.id} property={comparison.property} error={comparison.error} busy={comparisonBusy} onClose={closeComparison} onReview={reviewFromComparison} onApply={applyComparison} />}
-    {quarantine && <div className="drawer-overlay" onClick={() => setQuarantine(null)}><aside className="drawer" role="dialog" aria-modal="true" aria-label="Quarantined records" onClick={event => event.stopPropagation()}><header className="drawer-header"><button className="button secondary small-button" onClick={() => setQuarantine(null)}><ArrowLeft size={16} /> Back</button><h2>Quarantined records</h2><p className="muted">Import #{quarantine.report.id} · {quarantine.rows.length} rows lack usable identity. Correct the source file and import it again.</p></header><div className="drawer-body">{quarantine.rows.map(observation => <SourceRecord key={observation.id} observation={observation} />)}</div></aside></div>}
+    {rollbackReport && <RollbackDialog report={rollbackReport} onClose={() => setRollbackReport(null)} onDone={finishRollback} />}
+    {importRecords && <div className="drawer-overlay" onClick={() => setImportRecords(null)}><aside className="drawer" role="dialog" aria-modal="true" aria-label={importRecords.kind === 'archived' ? 'Archived records' : 'Quarantined records'} onClick={event => event.stopPropagation()}><header className="drawer-header">
+      <button className="button secondary small-button" onClick={() => setImportRecords(null)}><ArrowLeft size={16} /> Back</button><h2>{importRecords.kind === 'archived' ? 'Archived records' : 'Quarantined records'}</h2>
+      <p className="muted">Import #{importRecords.report.id} · {importRecords.kind === 'archived' ? `${numberFormat.format(importRecords.total)} archived source records` : `${importRecords.total} rows lack usable identity. Correct the source file and import it again.`}</p>
+    </header><div className="drawer-body">{importRecords.rows.map(observation => <SourceRecord key={observation.id} observation={observation} />)}</div>
+      {importRecords.kind === 'archived' && importRecords.total > importRecords.rows.length && <div className="pagination"><span>Showing {importRecords.offset + 1}–{importRecords.offset + importRecords.rows.length} of {importRecords.total}</span><div>
+        <button className="icon-button" aria-label="Previous archived records" disabled={importRecords.offset === 0} onClick={() => void showArchive(importRecords.report, Math.max(0, importRecords.offset - 50))}><ChevronLeft size={18} /></button>
+        <button className="icon-button" aria-label="Next archived records" disabled={importRecords.offset + importRecords.rows.length >= importRecords.total} onClick={() => void showArchive(importRecords.report, importRecords.offset + importRecords.rows.length)}><ChevronRight size={18} /></button>
+      </div></div>}
+    </aside></div>}
   </>;
 }
 

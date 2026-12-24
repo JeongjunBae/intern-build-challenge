@@ -10,6 +10,11 @@ resource "aws_lightsail_instance" "app" {
   bundle_id         = var.bundle_id
   key_pair_name     = aws_lightsail_key_pair.deployer.name
   user_data         = file("${path.module}/bootstrap.sh")
+
+  lifecycle {
+    # Launch scripts run at first boot. Updating them should preserve the instance and its database volume.
+    ignore_changes = [user_data]
+  }
 }
 
 resource "aws_lightsail_static_ip" "app" {
@@ -28,6 +33,13 @@ resource "aws_lightsail_instance_public_ports" "app" {
     protocol  = "tcp"
     from_port = 80
     to_port   = 80
+    cidrs     = ["0.0.0.0/0"]
+  }
+
+  port_info {
+    protocol  = "tcp"
+    from_port = 443
+    to_port   = 443
     cidrs     = ["0.0.0.0/0"]
   }
 

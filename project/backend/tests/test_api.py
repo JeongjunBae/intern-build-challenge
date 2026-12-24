@@ -234,3 +234,88 @@ def test_source_selections_save_verified_provenance_and_survive_imports(tmp_path
         current = client.get(f"/api/properties/{property['id']}").json()
         assert current["values"]["list_price"] == 341000
         assert current["overrides"]["list_price"]["source_record_id"] == "R0058"
+
+
+def test_rollback_archives_evidence_and_reopens_reviews(tmp_path):
+    url = f"sqlite:///{tmp_path / 'rollback.sqlite3'}"
+    with TestClient(create_app(Database(url))) as client:
+        baseline = client.get("/api/properties").json()
+        baseline_by_address = {item["values"]["address"]: item for item in baseline}
+        hickory = baseline_by_address["1525 Hickory Ln"]
+        hickory_path = f"/api/properties/{hickory['id']}"
+        response = client.post(f"{hickory_path}/review", json={
+            "action": "edit", "version": hickory["version"], "edits": {"baths": "4"}, "note": "Verified before import",
+        })
+        assert response.status_code == 200
+
+        sample = client.post("/api/imports/sample").json()
+        path = f"/api/imports/{sample['id']}"
+        properties = client.get("/api/properties").json()
+        added = next(item for item in properties if item["values"]["address"] not in baseline_by_address)
+        ash = baseline_by_address["4347 Ash Ave"]
+        ash_path = f"/api/properties/{ash['id']}"
+        detail = client.get(ash_path).json()
+        source = next(row for row in detail["observations"] if row["raw"].get("record_id") == "R0058")
+        response = client.post(f"{ash_path}/review", json={
+            "action": "edit", "version": detail["version"], "edits": {"beds": "5"},
+            "source_selections": {"list_price": source["id"]}, "note": "Verified using the sample",
+        })
+        assert response.status_code == 200
+        preview = client.get(f"{path}/rollback").json()
+        assert preview["properties_removed"] == 90
+        assert preview["properties_recalculated"] == 30
+        assert preview["reviews_reopened"] == 1
+        result = client.post(f"{path}/rollback", json={"version": preview["version"]})
+        assert result.status_code == 200
+        assert result.json()["observations_removed"] == 187
+        assert client.get(f"/api/properties/{added['id']}").status_code == 404
+        assert client.get(f"{path}/archived-records").json()["total"] == 187
+        assert len(client.get(f"{path}/archived-records?offset=150").json()["rows"]) == 37
+        approved = client.get(hickory_path).json()
+        assert approved["review_status"] == "approved"
+        assert approved["review_note"] == "Verified before import"
+        assert approved["values"]["baths"] == 4
+        detail = client.get(ash_path).json()
+        assert detail["review_status"] == "needs_review"
+        assert detail["values"]["beds"] == 5
+        assert detail["values"]["list_price"] == ash["values"]["list_price"]
+        assert "list_price" not in detail["overrides"]
+        assert {row["batch_id"] for row in detail["observations"]} == {baseline[0]["record_refs"][0]["batch_id"]}
+        assert any(event["action"] == "import_rolled_back" for event in detail["audit"])
+        ready = list(csv.DictReader(io.StringIO(client.get("/api/export.csv?reviewed_only=true").text)))
+        assert len(ready) == 29
+        assert all(row["property_id"] != str(ash["id"]) for row in ready)
+
+    with TestClient(create_app(Database(url))) as client:
+        data = client.get("/api/dashboard").json()
+        assert (data["properties"], data["observations"]) == (30, 30)
+        assert data["imports"][0]["rolled_back_at"]
+        reimport = client.post("/api/imports/sample").json()
+        assert reimport["id"] != sample["id"] and not reimport["repeat_upload"]
+        assert reimport["new_properties"] == 90
+        assert client.get(f"/api/properties/{added['id']}").status_code == 200
+
+
+def test_rollback_protects_baseline_and_rechecks_preview(tmp_path):
+    url = f"sqlite:///{tmp_path / 'rollback-conflicts.sqlite3'}"
+    with TestClient(create_app(Database(url))) as client:
+        baseline = client.get("/api/dashboard").json()["imports"][0]
+        assert client.get(f"/api/imports/{baseline['id']}/rollback").status_code == 409
+        first = upload(client, b"address,city,state,source,list_price\n1525 Hickory Ln,Fort Worth,TX,Partner Feed,160000\n").json()
+        path = f"/api/imports/{first['id']}/rollback"
+        preview = client.get(path).json()
+        property = next(item for item in client.get("/api/properties").json() if item["values"]["address"] == "1525 Hickory Ln")
+        result = client.post(f"/api/properties/{property['id']}/review", json={"action": "approve", "version": property["version"]})
+        assert result.status_code == 200
+        assert client.post(path, json={"version": preview["version"]}).status_code == 409
+        preview = client.get(path).json()
+        assert preview["reviews_reopened"] == 1
+
+        second = upload(client, b"address,city,state,source,list_price\n1525 Hickory Ln,Fort Worth,TX,Partner Feed,161000\n").json()
+        assert client.post(path, json={"version": preview["version"]}).status_code == 409
+        second_path = f"/api/imports/{second['id']}/rollback"
+        second_preview = client.get(second_path).json()
+        assert client.post(second_path, json={"version": second_preview["version"]}).status_code == 200
+        preview = client.get(path).json()
+        assert client.post(path, json={"version": preview["version"]}).status_code == 200
+        assert client.post(path, json={"version": preview["version"]}).status_code == 409

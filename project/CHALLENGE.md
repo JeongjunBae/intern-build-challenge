@@ -16,9 +16,9 @@ Show your work.
 
 | Track | The problem in one line |
 | --- | --- |
-| [1. Investor Marketplace](tracks/01-investor-marketplace.md) | An investor gets 40 listings a week and has 10 minutes to pick the 3 worth a closer look. |
-| [2. Agent Deal Pipeline](tracks/02-agent-pipeline.md) | An agent is juggling 30 live deals in spreadsheets and sticky notes, and deals are slipping. |
-| [3. Messy Property Data](tracks/03-messy-property-data.md) | Property data arrives from five sources, and nobody trusts it. |
+| [1. Investor Marketplace](../tracks/01-investor-marketplace.md) | An investor gets 40 listings a week and has 10 minutes to pick the 3 worth a closer look. |
+| [2. Agent Deal Pipeline](../tracks/02-agent-pipeline.md) | An agent is juggling 30 live deals in spreadsheets and sticky notes, and deals are slipping. |
+| [3. Messy Property Data](../tracks/03-messy-property-data.md) | Property data arrives from five sources, and nobody trusts it. |
 
 Pick the one that interests you most. Tell us which one you picked in your submission.
 
@@ -69,7 +69,7 @@ Send all of the following in one message or form submission:
 4. Repo URL.
 5. Video walkthrough URL, 3 to 5 minutes. Unlisted YouTube, Loom, or similar is fine.
 6. AI interaction history. Export or share link from every AI tool you used. If a tool cannot export, include screenshots or a transcript file in your repo.
-7. AI log and decision log. Templates are in [`templates/`](templates/). Put the filled versions in your repo.
+7. AI log and decision log. Templates are in [`templates/`](../templates/). Put the filled versions in your repo.
 8. Start and end time of your 24 hours, and roughly how many hours you actually worked.
 
 Incomplete submissions are hard to evaluate fairly, so they score lower. If something broke and you could not finish, submit anyway and explain what happened in your decision log. How you handle a broken deploy tells us a lot.

@@ -1,0 +1,13 @@
+[Unit]
+Description=Deploy the CI-verified Property Ledger release
+Wants=network-online.target
+Requires=docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/property-ledger
+EnvironmentFile=/etc/property-ledger/cd.conf
+ExecStart=/usr/local/bin/property-ledger-cd
+TimeoutStartSec=10min

@@ -31,11 +31,13 @@ COPYFILE_DISABLE=1 tar --exclude='__pycache__' --exclude='*.pyc' -czf - \
   Dockerfile .dockerignore compose.yaml infra/compose.aws.yaml backend/requirements.txt backend/app \
   frontend/package.json frontend/package-lock.json frontend/index.html \
   frontend/src frontend/tsconfig.json frontend/vite.config.ts data/properties.csv data/messy-properties.csv \
-  | ssh "${ssh_options[@]}" "$remote" 'cd /opt/property-ledger && tar -xzf -'
+  | ssh "${ssh_options[@]}" "$remote" 'cd /opt/property-ledger && flock .deploy.lock tar -xzf -'
 
 ssh "${ssh_options[@]}" "$remote" "bash -s -- '$host' '$app_domain'" <<'REMOTE'
 set -euo pipefail
 cd /opt/property-ledger
+exec 9>.deploy.lock
+flock 9
 if [[ ! -f .env ]]; then
   umask 077
   printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 32)" > .env

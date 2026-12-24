@@ -1,6 +1,9 @@
 services:
   app:
     ports: !reset []
+    image: ${APP_IMAGE:-property-ledger-app}
+    labels:
+      org.opencontainers.image.revision: ${APP_REVISION:-manual}
   proxy:
     image: caddy:2.11-alpine
     restart: unless-stopped

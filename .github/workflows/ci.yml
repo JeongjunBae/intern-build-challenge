@@ -65,5 +65,7 @@ jobs:
           terraform_version: '1.15.7'
           terraform_wrapper: false
       - run: terraform fmt -check -recursive
+      - name: Check deployment shell syntax
+        run: bash -n ../scripts/deploy.sh && bash -n ../scripts/continuous-deploy.sh
       - run: terraform init -backend=false -input=false -lockfile=readonly
       - run: terraform validate
